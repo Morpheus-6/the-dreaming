@@ -5,6 +5,7 @@ const readerPage = process.argv.find(a => a.startsWith('--reader-page='))?.slice
 if (location.origin + location.pathname === readerPage) {
   contextBridge.exposeInMainWorld('downloads', {
     list: () => ipcRenderer.invoke('downloads:list'),
+    chapter: (news, id) => ipcRenderer.invoke('downloads:chapter', news, id),
     save: job => ipcRenderer.invoke('downloads:save', job),
     cancel: chapterId => ipcRenderer.invoke('downloads:cancel', chapterId),
     remove: (newsId, chapterId) => ipcRenderer.invoke('downloads:remove', newsId, chapterId),

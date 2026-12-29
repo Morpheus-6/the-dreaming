@@ -4,6 +4,13 @@
 // issue.json is written last, so an issue counts as downloaded only when every page is there.
 const fs = require('fs/promises');
 const path = require('path');
+const { createHash } = require('node:crypto');
+
+// A valid WebP returned in place of a page. Byte identity avoids rejecting grayscale artwork.
+function placeholder(bytes) {
+  return bytes.length === 34166 && createHash('sha256').update(bytes).digest('hex') ===
+    'c2aa98b07f24881bacab75af80a5871bcb0881904694bdcb7a3c80ef8cc4baa0';
+}
 
 const AT_ONCE = 3;  // pages fetched at the same time
 const TRIES = 3;
@@ -20,7 +27,7 @@ function imageType(b) {
 const FILE = /^(\d{3,4}|cover)\.(jpg|png|webp|gif|avif)$/;
 
 // fetchImage(url, signal) resolves to a Buffer with the image's bytes.
-function createDownloads(root, fetchImage, { retryDelay = 800 } = {}) {
+function createDownloads(root, fetchImage, { retryDelay = 800, isPlaceholder = placeholder } = {}) {
   const active = new Map();  // "comic/issue" -> promise, so one issue is never downloaded twice at once
   const isId = n => Number.isSafeInteger(n) && n > 0;
   const dir = (...ids) => {
@@ -39,6 +46,7 @@ function createDownloads(root, fetchImage, { retryDelay = 800 } = {}) {
         const data = await fetchImage(url, signal);
         const type = imageType(data);
         if (!type) throw new Error('The site sent something that is not an image');
+        if (await isPlaceholder(data)) throw new Error('The site returned grey stripes. Please try again.');
         return { data, type };
       } catch (e) {
         signal?.throwIfAborted();
@@ -64,7 +72,11 @@ function createDownloads(root, fetchImage, { retryDelay = 800 } = {}) {
     const total = job.images.length, files = new Array(total);
     for (const f of await fs.readdir(issueDir)) {  // pages kept from an attempt that failed
       const m = f.match(FILE);
-      if (m && files.length >= +m[1]) files[m[1] - 1] = f;
+      if (!m || !(+m[1] > 0 && +m[1] <= total)) continue;
+      const file = path.join(issueDir, f);
+      const size = (await fs.stat(file)).size;
+      if (!size || (size <= 150000 && await isPlaceholder(await fs.readFile(file)))) continue;
+      files[m[1] - 1] = f;
     }
     let done = files.filter(Boolean).length, next = 0, failure = null;
     onProgress?.(done, total);
@@ -85,6 +97,7 @@ function createDownloads(root, fetchImage, { retryDelay = 800 } = {}) {
     };
     await Promise.all(Array.from({ length: AT_ONCE }, worker));
     if (signal?.aborted || failure?.name === 'AbortError') {
+      if (await readJson(path.join(issueDir, 'issue.json'))) throw signal?.reason || failure;
       await fs.rm(issueDir, { recursive: true, force: true });
       await tidy(comicDir);
       signal.throwIfAborted();
@@ -139,4 +152,4 @@ function createDownloads(root, fetchImage, { retryDelay = 800 } = {}) {
   };
 }
 
-module.exports = { createDownloads };
+module.exports = { createDownloads, placeholder };

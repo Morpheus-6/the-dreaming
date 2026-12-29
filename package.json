@@ -1,6 +1,6 @@
 {
   "name": "the-dreaming",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -22,6 +22,8 @@
     "files": [
       "main.js",
       "preload.js",
+      "chapter.js",
+      "stripes.js",
       "site.js",
       "data-folder.js",
       "downloads.js",

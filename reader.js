@@ -337,6 +337,13 @@
 
   // ---- downloads: main.js stores them on disk; this keeps the queue and shows both ----
   const disk = window.downloads || null;
+  async function chapterData(news, id) {
+    if (!navigator.onLine) throw new Error('Failed to fetch');
+    const result = await disk.chapter(+news, +id);
+    if (result.challenge) throw new Challenge();
+    if (result.error) throw new Error(result.error);
+    return result.data;
+  }
   let library = [];  // downloaded comics, each with its finished issues in reading order
   async function loadLibrary() { if (disk) library = await disk.list().catch(() => library); }
   const localComic = n => library.find(c => c.news_id == n);
@@ -384,12 +391,11 @@
       const it = item;
       Object.assign(it, { state: 'busy', done: 0, total: 0 }); showDownloads();
       try {
-        const data = pageData(await get(`/reader/${it.n}/${it.id}`));
+        const data = await chapterData(it.n, it.id);
         if (!queue.includes(it)) continue;  // cancelled meanwhile
-        const abs = u => new URL(u, location.origin).href;
         const r = await disk.save({ news_id: +it.n, chapter_id: +it.id, slug: it.slug, title: it.title, chapter: it.chapter,
           order: [...data.chapters].reverse().findIndex(c => c.id == it.id),  // the site lists newest first
-          poster: data.post_poster ? abs(data.post_poster) : '', images: data.images.slice(0, data.pages || data.images.length).map(abs) });
+          poster: data.post_poster || '', images: data.images });
         if (!queue.includes(it)) { if (r.ok) await disk.remove(+it.n, +it.id); continue; }
         if (!r.ok) throw new Error(r.error);
         await loadLibrary();
@@ -766,10 +772,11 @@
     // A downloaded issue opens from disk. The site is still asked for the full issue list, but only briefly.
     const mine = localIssue(newsId, chapterId);
     let data;
-    if (mine && !navigator.onLine) data = localData(newsId, chapterId);
-    else try { data = pageData(await get(`/reader/${newsId}/${chapterId}`, { wait: mine ? 5 : 25 })); }
-    catch (e) { if (!mine) throw e; data = localData(newsId, chapterId); }
-    const images = mine ? mine.files.map(f => fileUrl(newsId, chapterId, f)) : data.images.slice(0, data.pages || data.images.length);
+    if (!mine) data = await chapterData(newsId, chapterId);
+    else if (!navigator.onLine) data = localData(newsId, chapterId);
+    else try { data = pageData(await get(`/reader/${newsId}/${chapterId}`, { wait: 5 })); }
+    catch { data = localData(newsId, chapterId); }
+    const images = mine ? mine.files.map(f => fileUrl(newsId, chapterId, f)) : data.images;
     const current = data.chapters.find(c => c.id == chapterId);
     const prev = readHash(data.prev), next = readHash(data.next);
     const nextChapter = next && data.chapters.find(c => c.id == next.split('/').pop());

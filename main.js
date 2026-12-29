@@ -5,7 +5,9 @@ const { app, BrowserWindow, ipcMain, net, protocol, session } = require('electro
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { createDownloads } = require('./downloads.js');
+const { createDownloads, placeholder } = require('./downloads.js');
+const { isStriped } = require('./stripes.js');
+const { loadChapter, imageAddress } = require('./chapter.js');
 const { dataFolder } = require('./data-folder.js');
 const { HOST, SITE, READER_PAGE: HOME, OLD_DATA_FOLDER } = require('./site.js');
 
@@ -35,6 +37,7 @@ function start() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), additionalArguments: [`--reader-page=${HOME}`] },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.on('closed', () => { win = null; app.quit(); });
   // Any other site page finishing means the user passed the security check: go back to the reader.
   win.webContents.on('did-finish-load', () => {
     const u = new URL(win.webContents.getURL());
@@ -68,17 +71,32 @@ async function openReader() {
     try { await win.loadURL(HOME); } finally { https.unhandle('https'); }
     // Only now, so the reader's first requests reach the real site.
     await win.webContents.executeJavaScript(readerJs);
-  } catch (e) { if (!win.isDestroyed()) console.error('Could not open the reader:', e.message); } finally { opening = false; }
+  } catch (e) { if (win && !win.isDestroyed()) console.error('Could not open the reader:', e.message); } finally { opening = false; }
 }
 
 function setUpDownloads() {
   const fetchImage = async (url, signal) => {
     const timeout = AbortSignal.timeout(60_000);
-    const r = await session.defaultSession.fetch(url, { headers: { Referer: `${SITE}/` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const r = await session.defaultSession.fetch(imageAddress(url), { headers: { Referer: `${SITE}/` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return Buffer.from(await r.arrayBuffer());
   };
-  const downloads = createDownloads(path.join(app.getPath('userData'), 'downloads'), fetchImage);
+  // Chromium can decode WebP here even when Electron's nativeImage cannot.
+  // Only small WebPs need sampling. The observed placeholders are 34–47 KB.
+  async function isPlaceholder(bytes) {
+    if (placeholder(bytes)) return true;
+    if (bytes.length > 150000 || bytes.toString('ascii', 8, 12) !== 'WEBP') return false;
+    const code = `(async () => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.fromBase64('${bytes.toString('base64')}')], {type:'image/webp'}));
+      try {
+        const ctx = new OffscreenCanvas(48, 72).getContext('2d');
+        ctx.drawImage(bitmap, 0, 0, 48, 72);
+        return (${isStriped.toString()})(ctx.getImageData(0, 0, 48, 72).data, 48, 72);
+      } finally { bitmap.close(); }
+    })()`;
+    return win.webContents.executeJavaScriptInIsolatedWorld(701, [{ code }]);
+  }
+  const downloads = createDownloads(path.join(app.getPath('userData'), 'downloads'), fetchImage, { isPlaceholder });
   const running = new Map();  // issue id -> AbortController
 
   protocol.handle('comicfile', req => {
@@ -89,10 +107,20 @@ function setUpDownloads() {
 
   // Only the reader page may use these.
   const handle = (name, fn) => ipcMain.handle(`downloads:${name}`, (e, ...args) => {
-    if (e.senderFrame?.url.split('#')[0] !== HOME) throw new Error('Not allowed');
+    if (e.sender !== win.webContents || e.senderFrame !== e.sender.mainFrame || e.senderFrame?.url.split('#')[0] !== HOME) throw new Error('Not allowed');
     return fn(e, ...args);
   });
   handle('list', () => downloads.list());
+  handle('chapter', async (_e, news, id) => {
+    try {
+      const data = await loadChapter(news, id);
+      if (data.sample && await isPlaceholder(await fetchImage(data.sample))) {
+        throw Error('The site returned grey stripes. Please try again.');
+      }
+      return { data };
+    }
+    catch (err) { return { error: err.message, challenge: err.message === 'Security check' }; }
+  });
   handle('remove', (_e, newsId, chapterId) => downloads.remove(newsId, chapterId));
   handle('cancel', (_e, chapterId) => running.get(chapterId)?.abort());
   handle('save', async (e, job) => {

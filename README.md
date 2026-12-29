@@ -83,11 +83,13 @@ The site sits behind Cloudflare, so plain HTTP requests (and image downloads) ge
    - More results: `GET /search/<query>/page/<n>/`
    - Home sections: `/` (`.sect--hot`, `.sect--worth-starting`) and the latest comic's "People also read"
    - Comic: `/<id>-<slug>.html` → `chapters` list
-   - Chapter: `/reader/<comicId>/<chapterId>` → `images`, `pages`, `prev`, `next`
+   - For online reading and downloads, `chapter.js` opens the issue in a sandboxed window. The initial HTML can contain placeholder links. The app waits for an interior page to load and match the reader's page list before using the image addresses. Single-page issues use their only page.
 4. Any other site page loading (i.e. after a security check) sends the window back to the reader.
 5. Requests that never answer give up after 25 seconds (sooner when there is a downloaded copy to show).
    `main.js` also removes the site's service worker before opening the reader, because it would show the
    site's "Signal lost" page instead.
+
+Version 1.1.1 checks for gray striped placeholders during downloads and when resuming partial files. If the site sends a placeholder, the issue stays incomplete and can be retried. A finished issue saved by an older version is still opened from disk. If it contains stripes, check that the issue is available online before removing and downloading that copy again.
 
 Downloads are fetched by `main.js` (3 pages at a time, one issue at a time, with a pause between issues) and
 saved in `%APPDATA%\the-dreaming\downloads\<comic id>\<issue id>\`. An issue counts as downloaded only once
@@ -111,11 +113,13 @@ The title list is downloaded the first time it's needed and refreshed after a da
 | `main.js` | Electron window, injects the reader, handles security checks, offline start and downloads |
 | `site.js` | The address of the website the comics come from |
 | `data-folder.js` | Moves history and downloads from the folder of the app's first name |
-| `preload.js` | The few download commands the reader page may use |
+| `preload.js` | Exposes issue loading and download commands to the reader |
+| `chapter.js` | Waits for the site reader to prepare the issue and checks image addresses |
+| `stripes.js` | Detects striped placeholders in image thumbnails |
 | `downloads.js` | Saves, lists and deletes downloaded issues on disk |
 | `reader.js` | The whole reader UI: views, routing, parsing, history |
 | `spelling.js` | Fixes misspelled searches. No page code, so it can be tested on its own |
-| `test/*.test.js` | Tests for `spelling.js`, `downloads.js` and `data-folder.js`: `npm test` |
+| `test/*.test.js` | Tests for `spelling.js`, `stripes.js`, `downloads.js` and `data-folder.js`: `npm test` |
 | `test/start.e2e.mjs` | Starts the real app with working, missing and hanging internet: `npm run test:start` |
 | `design-system/the-dreaming/MASTER.md` | Colours, type, components and interaction rules the UI follows |
 | `assets/icon.*` | App icon (`.ico` for Windows, plus PNG and SVG sources) |
